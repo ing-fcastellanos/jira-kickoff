@@ -150,6 +150,22 @@ function PrCard({
             {t(pr.requested === 'me' ? 'pr.requestedMe' : 'pr.requestedTeam')}
           </span>
         )}
+        {pr.myThreads > 0 && (
+          <>
+            <span className="badge bg-control text-ink-3">{t('pr.commented', { n: pr.myThreads })}</span>
+            {pr.myThreadsAnswered > 0 ? (
+              <span
+                className={`badge ${
+                  pr.myThreadsAnswered === pr.myThreads ? 'bg-ok-bg text-ok' : 'bg-warn-bg text-warn'
+                }`}
+              >
+                {t('pr.answered', { answered: pr.myThreadsAnswered, total: pr.myThreads })}
+              </span>
+            ) : (
+              <span className="badge bg-control text-ink-5">{t('pr.unanswered')}</span>
+            )}
+          </>
+        )}
         {!pr.mine && <span className="text-[11.5px] text-ink-4">@{pr.author}</span>}
         <span className="ml-auto shrink-0 text-[11.5px] text-ink-6">{rel(pr.updatedAt)}</span>
       </div>
@@ -168,6 +184,7 @@ function PrCard({
             <span className="shrink-0">
               <span className="text-ok">+{pr.additions}</span> <span className="text-danger">−{pr.deletions}</span>
             </span>
+            {pr.comments > 0 && <span className="shrink-0">{t('pr.comments', { n: pr.comments })}</span>}
           </span>
           <Detail pr={pr} />
         </div>
