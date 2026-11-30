@@ -38,6 +38,13 @@ export const enMessages = {
   'err.badSite': '"{site}" is not a valid address.',
   'err.checkFailed': 'Could not verify the credentials: {detail}',
   'err.portsBusy': 'Ports {from}–{to} are busy. Free one or set PORT.',
+  'err.githubNoToken':
+    'No GitHub credentials found. Run `gh auth login`, or set GITHUB_TOKEN in the environment.',
+  'err.githubUnreachable': 'Could not reach GitHub: {detail}',
+  'err.githubNotARepo': '{path}: its `origin` remote does not point at github.com.',
+  'err.prNotFound': '{pr} is not among the open pull requests being tracked.',
+  'err.prNotReady': '{pr} is not ready to merge: it needs an approval and an up-to-date branch.',
+  'err.prNoMergeMethod': '{repo} allows neither merge commits nor squash merges.',
 } as const
 
 export type MessageKey = keyof typeof enMessages
@@ -73,6 +80,13 @@ const esMessages: Record<MessageKey, string> = {
   'err.badSite': '"{site}" no es una dirección válida.',
   'err.checkFailed': 'No pude comprobar las credenciales: {detail}',
   'err.portsBusy': 'Los puertos {from}–{to} están ocupados. Libera uno o define PORT.',
+  'err.githubNoToken':
+    'No encontré credenciales de GitHub. Ejecuta `gh auth login`, o define GITHUB_TOKEN en el entorno.',
+  'err.githubUnreachable': 'No pude alcanzar GitHub: {detail}',
+  'err.githubNotARepo': '{path}: su remoto `origin` no apunta a github.com.',
+  'err.prNotFound': '{pr} no está entre los pull requests abiertos en seguimiento.',
+  'err.prNotReady': '{pr} no está listo para mergear: necesita una aprobación y la rama al día.',
+  'err.prNoMergeMethod': '{repo} no permite ni merge commits ni squash merges.',
 }
 
 const CATALOGS = { en: enMessages, es: esMessages }

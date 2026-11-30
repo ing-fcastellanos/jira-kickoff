@@ -1,5 +1,5 @@
 import type { PromptConfig } from './config'
-import type { Ticket } from './types'
+import type { PullRequest, Ticket } from './types'
 
 export interface PromptContext {
   ticket: Ticket
@@ -56,4 +56,23 @@ export function composePrompt(config: PromptConfig, ctx: PromptContext): string 
 
   if (additions.length === 0) return base
   return `${base}\n\n${additions.join('\n')}`
+}
+
+/** The review prompt has its own placeholders: it talks about a PR, not a ticket. */
+export function composeReviewPrompt(template: string, pr: PullRequest, worktree: string): string {
+  const values: Record<string, string> = {
+    '{{number}}': String(pr.number),
+    '{{title}}': pr.title,
+    '{{url}}': pr.url,
+    '{{repo}}': pr.repo,
+    '{{author}}': pr.author,
+    '{{branch}}': pr.headBranch,
+    '{{baseBranch}}': pr.baseBranch,
+    '{{worktree}}': worktree,
+  }
+  let out = template
+  for (const [token, value] of Object.entries(values)) {
+    out = out.replaceAll(token, value)
+  }
+  return out.trim()
 }

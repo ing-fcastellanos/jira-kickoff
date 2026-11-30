@@ -25,6 +25,13 @@
       "El ticket esta en {{url}}."
     ]
   },
+  "github": {
+    "enabled": true,
+    "includeProjects": true,
+    "repos": [],
+    "pollSeconds": 60,
+    "autoUpdateBranch": true
+  },
   "projects": {
     "ABC": {
       "repo": "/path/to/your/repository",

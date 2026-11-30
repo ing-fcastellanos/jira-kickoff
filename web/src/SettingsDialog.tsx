@@ -181,7 +181,11 @@ export default function SettingsDialog({
     setSaving(true)
     setSaveError(null)
     try {
-      await putJson<{ config: FileConfig }>('/api/settings', draft)
+      await putJson<{ config: FileConfig }>('/api/settings', {
+        ...draft,
+        // A row added and left blank is not a repository.
+        github: { ...draft.github, repos: draft.github.repos.map((r) => r.trim()).filter(Boolean) },
+      })
       setSaved(true)
       onSaved()
     } catch (err) {
@@ -415,6 +419,84 @@ export default function SettingsDialog({
                   {t('common.add')}
                 </Button>
               </div>
+            </Section>
+
+            <Section>
+              <Heading hint={t('set.githubHint')}>{t('set.github')}</Heading>
+
+              {(
+                [
+                  ['enabled', 'set.githubEnabled'],
+                  ['includeProjects', 'set.githubProjects'],
+                ] as const
+              ).map(([field, key]) => (
+                <label key={field} className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={draft.github[field]}
+                    onChange={(e) => {
+                      const on = e.target.checked
+                      patch((d) => void (d.github[field] = on))
+                    }}
+                    className="size-3.5 shrink-0 accent-[var(--accent)]"
+                  />
+                  <span className="text-[12.5px] text-ink-2">{t(key)}</span>
+                </label>
+              ))}
+
+              <div className="flex flex-col gap-2">
+                <span className="text-[11.5px] font-semibold text-ink-4">{t('set.githubRepos')}</span>
+                <StringList
+                  mono
+                  values={draft.github.repos}
+                  onChange={(next) => patch((d) => void (d.github.repos = next))}
+                  placeholder={t('set.repoPlaceholder')}
+                  addLabel={t('set.githubAddRepo')}
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={draft.github.autoUpdateBranch}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    patch((d) => void (d.github.autoUpdateBranch = on))
+                  }}
+                  className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
+                />
+                <span className="flex flex-col gap-1">
+                  <span className="text-[12.5px] text-ink-2">{t('set.githubAutoUpdate')}</span>
+                  <span className="text-[11.5px] leading-relaxed text-ink-5">
+                    {t('set.githubAutoUpdateHint')}
+                  </span>
+                </span>
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('set.githubPoll')}>
+                  <input
+                    type="number"
+                    min={15}
+                    value={draft.github.pollSeconds}
+                    onChange={(e) =>
+                      patch((d) => void (d.github.pollSeconds = Number(e.target.value) || 60))
+                    }
+                    className={inputClass}
+                  />
+                </Field>
+              </div>
+
+              <Field label={t('set.githubReviewPrompt')}>
+                <textarea
+                  value={draft.github.reviewPrompt}
+                  onChange={(e) => patch((d) => void (d.github.reviewPrompt = e.target.value))}
+                  rows={7}
+                  spellCheck={false}
+                  className={`${monoInputClass} resize-y leading-[1.65]`}
+                />
+              </Field>
+              <Tokens items={data.reviewPlaceholders} />
             </Section>
 
             <Section>

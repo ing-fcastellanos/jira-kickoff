@@ -156,3 +156,94 @@ export interface BranchesResponse {
   defaultModel: string
   fetchedAt: string
 }
+
+/**
+ * Where a pull request stands, from the point of view of what I have to do.
+ *
+ * Mine: `waiting` for a review, `changes` requested, `conflicts` to solve in the
+ * session that wrote it, `approved` but not mergeable yet, `updating` because it
+ * is approved and behind its base, `ready` to merge.
+ * Somebody else's: `review` it, `rereview` it because it moved on since I looked,
+ * or already `reviewed`. `draft` is shared: nothing to do yet.
+ */
+export type PrState =
+  | 'draft'
+  | 'waiting'
+  | 'changes'
+  | 'conflicts'
+  | 'approved'
+  | 'updating'
+  | 'ready'
+  | 'review'
+  | 'rereview'
+  | 'reviewed'
+
+export type PrChecks = 'success' | 'failure' | 'pending' | null
+export type MergeMethod = 'merge' | 'squash'
+
+export interface PullRequest {
+  /** `owner/name#number`. */
+  id: string
+  repo: string
+  number: number
+  title: string
+  url: string
+  author: string
+  authorAvatar: string | null
+  mine: boolean
+  isDraft: boolean
+  headBranch: string
+  baseBranch: string
+  headSha: string
+  createdAt: string
+  updatedAt: string
+  additions: number
+  deletions: number
+  changedFiles: number
+  checks: PrChecks
+  state: PrState
+  /** My own latest review on somebody else's PR. */
+  myReview: 'approved' | 'changes' | 'commented' | null
+  approvedBy: string[]
+  /** What the merge button would use; null if the repository allows neither. */
+  mergeMethod: MergeMethod | null
+  /** Identity of the thing worth alerting about; null when there is nothing. */
+  alertKey: string | null
+  /** The last time the panel asked GitHub to update this branch, if it did. */
+  autoUpdate: { at: string; error: string | null } | null
+}
+
+export interface PrsResponse {
+  enabled: boolean
+  /** My GitHub login, which is what tells mine from the rest. */
+  viewer: string | null
+  repos: { slug: string; path: string }[]
+  prs: PullRequest[]
+  /** A repository that could not be read does not hide the others. */
+  errors: { repo: string; error: string }[]
+  /** The whole query failed: no credentials, no network. `prs` is the last good list. */
+  error: string | null
+  fetchedAt: string | null
+  pollSeconds: number
+}
+
+export interface ReviewPromptResponse {
+  prompt: string
+  worktree: string
+  maxLength: number
+  warnLength: number
+  defaultModel: string
+}
+
+export interface ReviewResult {
+  pr: string
+  worktree: string
+  worktreeCreated: boolean
+  /** The worktree already existed and could not be moved to the PR's last commit. */
+  worktreeStale: boolean
+  deepLink: string
+  launchMode: 'open' | 'clipboard'
+  launched: boolean
+  launchError: string | null
+  model: string | null
+}

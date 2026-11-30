@@ -1,0 +1,413 @@
+/**
+ * GitHub side of the pull request tracking: credentials, the one query the
+ * poller sends, and the rules that turn GitHub's answer into "what do I have to
+ * do with this PR".
+ *
+ * The rules are pure functions on purpose. They are the part that is easy to
+ * get subtly wrong —who counts as having reviewed what— and the only part that
+ * can be tested without a network.
+ */
+
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { LocalizedError, RawError } from './messages'
+import type { MergeMethod, PrChecks, PrState, PullRequest } from './types'
+
+const run = promisify(execFile)
+
+/** `GITHUB_API_URL` is the name GitHub's own tooling uses for this override. */
+const API = (process.env.GITHUB_API_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '')
+const REQUEST_TIMEOUT_MS = 20_000
+/** Open PRs read per repository. Past this the list is not something to scan by eye anyway. */
+const PAGE_SIZE = 50
+
+/** What GitHub says is real diagnostics; it is shown untranslated. */
+export class GitHubError extends RawError {}
+
+export class MissingGitHubTokenError extends LocalizedError {
+  constructor() {
+    super('err.githubNoToken', undefined, 503)
+  }
+}
+
+/**
+ * `owner/name` out of an origin URL, or null if it does not point at github.com.
+ * Covers the three shapes git accepts: https, scp-like and ssh://.
+ */
+export function parseGitHubRemote(url: string): string | null {
+  const m = url
+    .trim()
+    .match(
+      /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i,
+    )
+  return m ? `${m[1]}/${m[2]}` : null
+}
+
+async function tokenFromGh(): Promise<string | null> {
+  try {
+    const { stdout } = await run('gh', ['auth', 'token', '--hostname', 'github.com'], {
+      timeout: 5_000,
+      windowsHide: true,
+    })
+    return stdout.trim() || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Asks git's own credential helper, the same one `git push` uses. Prompts are
+ * switched off: this runs from a background poller and a credential dialog
+ * popping up out of nowhere every minute would be worse than no PR list.
+ */
+function tokenFromGitCredential(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const child = spawn('git', ['credential', 'fill'], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+
+    let out = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve(null)
+    }, 5_000)
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString()
+    })
+    child.once('error', () => {
+      clearTimeout(timer)
+      resolve(null)
+    })
+    child.once('close', () => {
+      clearTimeout(timer)
+      resolve(out.match(/^password=(.+)$/m)?.[1]?.trim() || null)
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.end('protocol=https\nhost=github.com\n\n')
+  })
+}
+
+/**
+ * A token without asking for one: the environment, then the `gh` CLI, then
+ * whatever git already uses to push. The panel never stores it.
+ */
+export async function resolveGitHubToken(): Promise<string | null> {
+  const env = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim()
+  if (env) return env
+  return (await tokenFromGh()) ?? (await tokenFromGitCredential())
+}
+
+/* ── What GitHub returns ─────────────────────────────────────────────────── */
+
+interface RawReview {
+  author: { login: string } | null
+  state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING'
+  commit: { oid: string } | null
+}
+
+export interface RawPullRequest {
+  number: number
+  title: string
+  url: string
+  isDraft: boolean
+  createdAt: string
+  updatedAt: string
+  author: { login: string; avatarUrl?: string } | null
+  headRefName: string
+  baseRefName: string
+  headRefOid: string
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+  mergeStateStatus: string
+  reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
+  additions: number
+  deletions: number
+  changedFiles: number
+  reviewRequests: { nodes: ({ requestedReviewer: { login?: string } | null } | null)[] }
+  /** Latest review per author, of any kind. */
+  latestReviews: { nodes: (RawReview | null)[] }
+  /** Latest review per author that carries a verdict: approvals and change requests. */
+  latestOpinionatedReviews: { nodes: (RawReview | null)[] }
+  commits: { nodes: ({ commit: { statusCheckRollup: { state: string } | null } } | null)[] }
+}
+
+export interface RawRepository {
+  nameWithOwner: string
+  mergeCommitAllowed: boolean
+  squashMergeAllowed: boolean
+  pullRequests: { nodes: (RawPullRequest | null)[] }
+}
+
+const same = (a: string | undefined | null, b: string) => a?.toLowerCase() === b.toLowerCase()
+
+function present<T>(nodes: (T | null)[] | undefined): T[] {
+  return (nodes ?? []).filter((n): n is T => n !== null)
+}
+
+/**
+ * Whether the PR as a whole is approved or has changes requested.
+ *
+ * `reviewDecision` is the answer when the branch requires reviews, and null
+ * when it does not. In that case the verdicts themselves are counted: one
+ * approval and nobody asking for changes.
+ */
+export function reviewVerdict(pr: RawPullRequest): 'approved' | 'changes' | null {
+  if (pr.reviewDecision === 'APPROVED') return 'approved'
+  if (pr.reviewDecision === 'CHANGES_REQUESTED') return 'changes'
+  if (pr.reviewDecision === 'REVIEW_REQUIRED') return null
+
+  const verdicts = present(pr.latestOpinionatedReviews.nodes).map((r) => r.state)
+  if (verdicts.includes('CHANGES_REQUESTED')) return 'changes'
+  return verdicts.includes('APPROVED') ? 'approved' : null
+}
+
+function checksOf(pr: RawPullRequest): PrChecks {
+  switch (present(pr.commits.nodes)[0]?.commit.statusCheckRollup?.state) {
+    case 'SUCCESS':
+      return 'success'
+    case 'FAILURE':
+    case 'ERROR':
+      return 'failure'
+    case 'PENDING':
+    case 'EXPECTED':
+      return 'pending'
+    default:
+      return null
+  }
+}
+
+/** A PR of mine: where it stands on the way to being merged. */
+function ownState(pr: RawPullRequest): PrState {
+  if (pr.isDraft) return 'draft'
+  if (pr.mergeable === 'CONFLICTING') return 'conflicts'
+
+  const verdict = reviewVerdict(pr)
+  if (verdict === 'changes') return 'changes'
+  if (verdict !== 'approved') return 'waiting'
+
+  switch (pr.mergeStateStatus) {
+    // Approved but behind its base: the one case the poller acts on by itself.
+    case 'BEHIND':
+      return 'updating'
+    case 'CLEAN':
+    case 'UNSTABLE':
+    case 'HAS_HOOKS':
+      return 'ready'
+    // BLOCKED by a failing or running check, or UNKNOWN because GitHub has not
+    // computed it yet: approved, but pressing merge would not work right now.
+    default:
+      return 'approved'
+  }
+}
+
+/**
+ * Somebody else's PR: whether it is waiting on me.
+ *
+ * A review of mine only counts for the commit it was made on. New commits after
+ * it, or the author asking me again, put the PR back on my plate — as a
+ * re-review, which is a different ask than a first look.
+ */
+function othersState(
+  pr: RawPullRequest,
+  viewer: string,
+): { state: PrState; myReview: PullRequest['myReview']; reviewedSha: string | null } {
+  const mine = present(pr.latestReviews.nodes).find(
+    (r) => same(r.author?.login, viewer) && r.state !== 'PENDING' && r.state !== 'DISMISSED',
+  )
+  const myReview =
+    mine?.state === 'APPROVED' ? 'approved' : mine?.state === 'CHANGES_REQUESTED' ? 'changes' : mine ? 'commented' : null
+  const reviewedSha = mine?.commit?.oid ?? null
+
+  if (pr.isDraft) return { state: 'draft', myReview, reviewedSha }
+  if (!mine) return { state: 'review', myReview, reviewedSha }
+
+  const askedAgain = present(pr.reviewRequests.nodes).some((r) => same(r.requestedReviewer?.login, viewer))
+  const movedOn = reviewedSha !== null && reviewedSha !== pr.headRefOid
+  return { state: askedAgain || movedOn ? 'rereview' : 'reviewed', myReview, reviewedSha }
+}
+
+/** Merge commit whenever the repository allows it; squash only as the fallback. */
+export function pickMergeMethod(repo: Pick<RawRepository, 'mergeCommitAllowed' | 'squashMergeAllowed'>): MergeMethod | null {
+  if (repo.mergeCommitAllowed) return 'merge'
+  return repo.squashMergeAllowed ? 'squash' : null
+}
+
+export function toPullRequest(pr: RawPullRequest, repo: RawRepository, viewer: string): PullRequest {
+  const slug = repo.nameWithOwner
+  const id = `${slug}#${pr.number}`
+  const mine = same(pr.author?.login, viewer)
+  const others = mine ? null : othersState(pr, viewer)
+  const state = others ? others.state : ownState(pr)
+
+  /*
+   * The alert key says "this is the thing I was told about". It changes only
+   * when there is something new to tell: a teammate's PR alerts once, and again
+   * if it moves on after my review; an approval of mine alerts once, however
+   * many times the branch goes behind and gets updated in between.
+   */
+  let alertKey: string | null = null
+  if (others && (state === 'review' || state === 'rereview')) {
+    alertKey = `review:${id}:${others.reviewedSha ?? 'new'}`
+  } else if (mine && (state === 'ready' || state === 'updating' || state === 'approved')) {
+    alertKey = `approved:${id}`
+  }
+
+  return {
+    id,
+    repo: slug,
+    number: pr.number,
+    title: pr.title,
+    url: pr.url,
+    author: pr.author?.login ?? 'ghost',
+    authorAvatar: pr.author?.avatarUrl ?? null,
+    mine,
+    isDraft: pr.isDraft,
+    headBranch: pr.headRefName,
+    baseBranch: pr.baseRefName,
+    headSha: pr.headRefOid,
+    createdAt: pr.createdAt,
+    updatedAt: pr.updatedAt,
+    additions: pr.additions,
+    deletions: pr.deletions,
+    changedFiles: pr.changedFiles,
+    checks: checksOf(pr),
+    state,
+    myReview: others?.myReview ?? null,
+    approvedBy: present(pr.latestOpinionatedReviews.nodes)
+      .filter((r) => r.state === 'APPROVED' && r.author)
+      .map((r) => r.author!.login),
+    mergeMethod: pickMergeMethod(repo),
+    alertKey,
+    autoUpdate: null,
+  }
+}
+
+/* ── The client ──────────────────────────────────────────────────────────── */
+
+const PR_FIELDS = `
+  number title url isDraft createdAt updatedAt
+  author { login avatarUrl }
+  headRefName baseRefName headRefOid
+  mergeable mergeStateStatus reviewDecision
+  additions deletions changedFiles
+  reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+  latestReviews(first: 30) { nodes { author { login } state commit { oid } } }
+  latestOpinionatedReviews(first: 30) { nodes { author { login } state commit { oid } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+`
+
+/**
+ * Every tracked repository in a single request, one alias each. A poller that
+ * runs every minute should cost one call, not one per repository.
+ */
+export function buildOpenPrsQuery(count: number): string {
+  const vars = Array.from({ length: count }, (_, i) => `$o${i}: String!, $n${i}: String!`).join(', ')
+  const repos = Array.from(
+    { length: count },
+    (_, i) => `
+    r${i}: repository(owner: $o${i}, name: $n${i}) {
+      nameWithOwner mergeCommitAllowed squashMergeAllowed
+      pullRequests(states: OPEN, first: ${PAGE_SIZE}, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        nodes { ${PR_FIELDS} }
+      }
+    }`,
+  ).join('')
+  return `query(${vars}) { viewer { login }${repos} }`
+}
+
+export interface OpenPrsResult {
+  viewer: string
+  /** Per slug, in the order asked: the repository, or why it could not be read. */
+  repos: { slug: string; repo: RawRepository | null; error: string | null }[]
+}
+
+interface GraphQLResponse {
+  data?: Record<string, unknown> | null
+  errors?: { message: string; path?: (string | number)[] }[]
+}
+
+export class GitHubClient {
+  constructor(
+    private readonly token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private async request(path: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetchImpl(`${API}${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'jira-kickoff',
+          'Content-Type': 'application/json',
+        },
+      })
+    } catch (err) {
+      throw new LocalizedError('err.githubUnreachable', { detail: (err as Error).message }, 502)
+    }
+  }
+
+  private async fail(res: Response): Promise<never> {
+    const body = (await res.json().catch(() => null)) as { message?: string } | null
+    throw new GitHubError(body?.message ? `GitHub: ${body.message}` : `GitHub ${res.status}`, res.status === 401 ? 401 : 502)
+  }
+
+  async openPullRequests(slugs: string[]): Promise<OpenPrsResult> {
+    const variables: Record<string, string> = {}
+    slugs.forEach((slug, i) => {
+      const [owner = '', name = ''] = slug.split('/')
+      variables[`o${i}`] = owner
+      variables[`n${i}`] = name
+    })
+
+    const res = await this.request('/graphql', {
+      method: 'POST',
+      body: JSON.stringify({ query: buildOpenPrsQuery(slugs.length), variables }),
+    })
+    if (!res.ok) await this.fail(res)
+
+    const body = (await res.json()) as GraphQLResponse
+    const viewer = (body.data?.['viewer'] as { login?: string } | undefined)?.login
+    // A repository that does not exist comes back as a null alias plus an error
+    // with its path, and the rest of the answer is still good. Only an answer
+    // with nothing usable in it is a failure of the whole request.
+    if (!viewer) {
+      throw new GitHubError(`GitHub: ${body.errors?.[0]?.message ?? 'empty response'}`)
+    }
+
+    return {
+      viewer,
+      repos: slugs.map((slug, i) => {
+        const repo = (body.data?.[`r${i}`] as RawRepository | null | undefined) ?? null
+        const error = repo ? null : (body.errors?.find((e) => e.path?.[0] === `r${i}`)?.message ?? 'not found')
+        return { slug, repo, error }
+      }),
+    }
+  }
+
+  /**
+   * Brings the PR's branch up to date with its base. `expectedHeadSha` makes
+   * GitHub refuse if the branch moved since we looked, instead of updating
+   * something we have not seen.
+   */
+  async updateBranch(slug: string, number: number, expectedHeadSha: string): Promise<void> {
+    const res = await this.request(`/repos/${slug}/pulls/${number}/update-branch`, {
+      method: 'PUT',
+      body: JSON.stringify({ expected_head_sha: expectedHeadSha }),
+    })
+    if (!res.ok) await this.fail(res)
+  }
+
+  async merge(slug: string, number: number, method: MergeMethod, headSha: string): Promise<void> {
+    const res = await this.request(`/repos/${slug}/pulls/${number}/merge`, {
+      method: 'PUT',
+      body: JSON.stringify({ merge_method: method, sha: headSha }),
+    })
+    if (!res.ok) await this.fail(res)
+  }
+}

@@ -338,3 +338,49 @@ export async function createWorktree({
   await git(repo, ['worktree', 'add', '-b', branch, worktreePath, `origin/${baseBranch}`], ADD_MS)
   return { action: 'created-from-base', created: true }
 }
+
+export interface ReviewWorktreeResult {
+  created: boolean
+  /** It already existed and could not be moved to the PR's last commit. */
+  stale: boolean
+}
+
+/**
+ * Leaves a worktree at `worktreePath` on the last commit of pull request
+ * `number`, detached.
+ *
+ * Detached and not on the PR's branch: a review writes nothing, and checking
+ * the branch out would collide with the worktree of whoever is working on it —
+ * git does not allow the same branch in two of them. `pull/N/head` also exists
+ * for PRs coming from a fork, where there is no branch on origin to track.
+ */
+export async function createReviewWorktree(
+  repo: string,
+  worktreePath: string,
+  number: number,
+): Promise<ReviewWorktreeResult> {
+  // The base too: the session diffs against `origin/<base>` and would otherwise
+  // compare with whatever this clone last saw.
+  await fetchOrigin(repo)
+  await git(repo, ['fetch', 'origin', `pull/${number}/head`], FETCH_MS)
+  const sha = (await git(repo, ['rev-parse', 'FETCH_HEAD'], QUICK_MS)).trim()
+
+  const existing = (await listWorktrees(repo)).find((w) => samePath(w.path, worktreePath))
+  if (existing) {
+    // Reviewing again after new commits. If the checkout refuses —somebody left
+    // changes in there— the session still opens, and the result says so.
+    try {
+      await git(worktreePath, ['checkout', '--detach', sha], ADD_MS)
+      return { created: false, stale: false }
+    } catch {
+      return { created: false, stale: true }
+    }
+  }
+
+  if (existsSync(worktreePath)) {
+    throw new WorktreeConflictError('err.worktreeOrphanFolder', { path: worktreePath, repo }, 409)
+  }
+
+  await git(repo, ['worktree', 'add', '--detach', worktreePath, sha], ADD_MS)
+  return { created: true, stale: false }
+}
