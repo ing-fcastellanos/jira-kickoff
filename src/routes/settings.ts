@@ -21,6 +21,17 @@ const BRANCH_PLACEHOLDERS = [
   { token: '{{slug}}', description: 'Titulo del ticket normalizado' },
 ]
 
+const REVIEW_PLACEHOLDERS = [
+  { token: '{{number}}', description: 'Numero del PR' },
+  { token: '{{title}}', description: 'Titulo del PR' },
+  { token: '{{url}}', description: 'Enlace al PR en GitHub' },
+  { token: '{{repo}}', description: 'Repositorio, p. ej. owner/name' },
+  { token: '{{author}}', description: 'Usuario que abrio el PR' },
+  { token: '{{branch}}', description: 'Rama del PR' },
+  { token: '{{baseBranch}}', description: 'Rama contra la que se abre' },
+  { token: '{{worktree}}', description: 'Ruta del worktree del review' },
+]
+
 const previewBody = z.object({
   pattern: z.string().min(1),
   slugMaxLength: z.number().int().positive(),
@@ -32,6 +43,7 @@ export interface SettingsResponse {
   config: FileConfig
   placeholders: typeof PLACEHOLDERS
   branchPlaceholders: typeof BRANCH_PLACEHOLDERS
+  reviewPlaceholders: typeof REVIEW_PLACEHOLDERS
   promptLimits: { max: number; warn: number }
   /** Informational only: the token lives in .env and is not edited from the web. */
   credentials: { configured: boolean; email: string | null }
@@ -47,6 +59,7 @@ export const settingsRoutes: FastifyPluginAsync<{ store: ConfigStore }> = async 
       config: file,
       placeholders: PLACEHOLDERS,
       branchPlaceholders: BRANCH_PLACEHOLDERS,
+      reviewPlaceholders: REVIEW_PLACEHOLDERS,
       promptLimits: { max: PROMPT_MAX_LENGTH, warn: PROMPT_WARN_LENGTH },
       credentials: { configured: Boolean(jiraEmail && jiraToken), email: jiraEmail },
     }

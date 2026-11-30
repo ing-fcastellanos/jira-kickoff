@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Branch, BranchesResponse, InitializeResult, PromptResponse, Ticket } from './types'
 import { getJson, postJson } from './api'
-import { Button, Key, Modal, ModelPicker, Note, inputClass, monoInputClass } from './ui'
+import { Button, CopyButton, Key, Modal, ModelPicker, Note, inputClass, monoInputClass } from './ui'
 import { useT } from './LocaleProvider'
 import type { Key as MsgKey } from './i18n'
 
@@ -62,24 +62,6 @@ function BranchRow({
       </span>
       <span className="shrink-0 text-[11px] text-ink-6">{origin}</span>
     </button>
-  )
-}
-
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const { t } = useT()
-  const [done, setDone] = useState(false)
-  return (
-    <Button
-      variant="quiet"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setDone(true)
-          setTimeout(() => setDone(false), 1800)
-        })
-      }}
-    >
-      {done ? t('common.copied') : label}
-    </Button>
   )
 }
 

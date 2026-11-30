@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useT } from './LocaleProvider'
 
 /**
@@ -41,6 +41,25 @@ export function Button({
       className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${VARIANTS[variant]} ${className}`}
       {...props}
     />
+  )
+}
+
+/** Copies `text` and says so for a moment, in place of its own label. */
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const { t } = useT()
+  const [done, setDone] = useState(false)
+  return (
+    <Button
+      variant="quiet"
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => {
+          setDone(true)
+          setTimeout(() => setDone(false), 1800)
+        })
+      }}
+    >
+      {done ? t('common.copied') : label}
+    </Button>
   )
 }
 

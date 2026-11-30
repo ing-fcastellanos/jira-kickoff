@@ -21,6 +21,52 @@ const projectSchema = z.object({
   prompt: promptSchema.partial().optional(),
 })
 
+/**
+ * Default prompt of a review session. In Spanish like the ticket one: it is
+ * the text the session receives, not interface copy, and it is editable.
+ */
+export const DEFAULT_REVIEW_PROMPT = [
+  'Haz el code review del PR #{{number}} de {{repo}}: "{{title}}" (autor: {{author}}).',
+  '{{url}}',
+  '',
+  'Este worktree ya esta en el ultimo commit del PR ({{branch}} -> {{baseBranch}}). Lee el diff completo con `gh pr diff {{number}}` y el codigo alrededor de cada cambio antes de opinar.',
+  'Deja cada hallazgo como comentario inline en la linea que corresponde, todos dentro de un unico review de GitHub.',
+  'Si hay bloqueadores, envia el review como "Request changes" explicando cada uno. Si no hay bloqueadores, aprueba el PR.',
+].join('\n')
+
+const githubSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** Track the repositories of the enabled Jira projects without listing them again. */
+  includeProjects: z.boolean().default(true),
+  /** Local paths of other clones to track. The GitHub repository is read from their `origin`. */
+  repos: z.array(z.string().min(1)).default([]),
+  /**
+   * Also list PRs from any other repository where a review was asked of me or
+   * of a team I belong to. Those have no clone here, so they can be seen and
+   * alerted about, but a review session needs the repository added first.
+   */
+  includeReviewRequests: z.boolean().default(true),
+  /** GitHub is asked once per interval for all repositories together. */
+  pollSeconds: z.number().int().min(15).default(60),
+  /**
+   * An approved PR of mine that is behind its base gets its branch updated
+   * without asking. It is the only thing the poller does on its own, and only
+   * on PRs I opened.
+   */
+  autoUpdateBranch: z.boolean().default(true),
+  reviewPrompt: z.string().min(1).default(DEFAULT_REVIEW_PROMPT),
+})
+
+const DEFAULT_GITHUB: z.infer<typeof githubSchema> = {
+  enabled: true,
+  includeProjects: true,
+  repos: [],
+  includeReviewRequests: true,
+  pollSeconds: 60,
+  autoUpdateBranch: true,
+  reviewPrompt: DEFAULT_REVIEW_PROMPT,
+}
+
 const configSchema = z.object({
   server: z.object({ port: z.number().int().positive() }).default({ port: 8787 }),
   jira: z.object({
@@ -86,6 +132,7 @@ const configSchema = z.object({
     })
     .default({ label: 'VS Code', command: 'code', args: ['-n', '{{path}}'] }),
   prompt: promptSchema,
+  github: githubSchema.default(DEFAULT_GITHUB),
   projects: z.record(z.string(), projectSchema),
 })
 
@@ -116,6 +163,7 @@ export const DEFAULT_CONFIG: FileConfig = {
     base: 'Vamos a trabajar el ticket {{ticket}}.',
     additions: ['Revisa los comentarios del ticket antes de proponer nada.', 'El ticket esta en {{url}}.'],
   },
+  github: DEFAULT_GITHUB,
   projects: {},
 }
 
@@ -211,6 +259,24 @@ export function resolvePrompt(config: AppConfig, projectKey: string): PromptConf
     base: override?.base ?? config.prompt.base,
     additions: override?.additions ?? config.prompt.additions,
   }
+}
+
+/**
+ * Local clones whose pull requests are tracked: the enabled projects, unless
+ * switched off, plus the extra paths. The same folder listed twice counts once.
+ */
+export function trackedRepoPaths(config: FileConfig): string[] {
+  const fromProjects = config.github.includeProjects
+    ? Object.values(config.projects)
+        .filter((p) => p.enabled)
+        .map((p) => p.repo)
+    : []
+  const seen = new Set<string>()
+  return [...fromProjects, ...config.github.repos]
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => resolve(p))
+    .filter((p) => (seen.has(p) ? false : (seen.add(p), true)))
 }
 
 /** Keys of the enabled projects, which are the ones that go into the Jira query. */

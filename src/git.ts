@@ -55,3 +55,8 @@ export async function localBranches(repo: string): Promise<string[]> {
     .map((l) => l.trim())
     .filter(Boolean)
 }
+
+/** Where `origin` points. It is what ties a local folder to a GitHub repository. */
+export async function originUrl(repo: string): Promise<string> {
+  return (await git(repo, ['remote', 'get-url', 'origin'], LOCAL_TIMEOUT_MS)).trim()
+}

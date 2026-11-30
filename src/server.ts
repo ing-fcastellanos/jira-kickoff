@@ -15,6 +15,8 @@ import { settingsRoutes } from './routes/settings'
 import { activityRoutes } from './routes/activity'
 import { detailRoutes } from './routes/detail'
 import { setupRoutes } from './routes/setup'
+import { prRoutes } from './routes/prs'
+import { PrService } from './pr-service'
 import { TicketService } from './ticket-service'
 import { HistoryStore } from './history'
 
@@ -73,6 +75,7 @@ async function main(): Promise<void> {
   // A single instance: the ticket cache is shared between routes.
   const tickets = new TicketService(store)
   const history = HistoryStore.load()
+  const prs = new PrService(store)
 
   await app.register(setupRoutes, { store })
   await app.register(healthRoutes, { store })
@@ -83,6 +86,7 @@ async function main(): Promise<void> {
   await app.register(settingsRoutes, { store })
   await app.register(activityRoutes, { store, history })
   await app.register(detailRoutes, { store })
+  await app.register(prRoutes, { store, prs })
 
   const webDir = join(rootDir, 'dist', 'web')
   const webBuilt = existsSync(join(webDir, 'index.html'))
@@ -111,6 +115,10 @@ async function main(): Promise<void> {
     console.log(`  Sin configurar todavía: el asistente se abre en el navegador.`)
   }
   console.log()
+
+  // From here on GitHub is asked on a timer, with or without a tab open: an
+  // approved PR that falls behind its base is updated without anyone looking.
+  prs.start()
 
   // Opening the browser is the point of the `npx`: the first start should not
   // require reading terminal output to know where to go.

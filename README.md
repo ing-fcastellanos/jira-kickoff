@@ -43,7 +43,8 @@ against Jira **before** being saved, so a badly pasted token shows up right ther
 not as an empty list ten minutes later.
 
 GitHub needs no token: remote branches are read with `git ls-remote`, which uses the
-credentials git already has configured.
+credentials git already has configured, and pull requests reuse the `gh` CLI session or
+those same credentials.
 
 ### Where your configuration lives
 
@@ -89,6 +90,7 @@ validation before writing and an atomic write:
 | Branch and worktree | Branch name pattern, with a live preview, where worktrees are created, and whether to align `origin/HEAD` with the base branch. |
 | Editor | Which command opens a worktree from the list, and with which arguments. |
 | Initial prompt | The base command and the fixed lines that go with it. |
+| GitHub pull requests | Whether to track them, which repositories, how often, whether to keep approved PRs up to date, and the review prompt. |
 | On initialize | Open the session or just copy the prompt, the session's permission mode, and the default model. |
 
 The Jira token is **not** editable from the web on purpose: it lives in `.env` and there
@@ -112,6 +114,37 @@ Placeholders: `{{ticket}}`, `{{summary}}`, `{{url}}`, `{{branch}}`, `{{repo}}`,
 `{{worktree}}`. Each project can override `base` and `additions`; a project `additions`
 replaces the whole global list instead of extending it, so that a global line can be
 *removed* from a project.
+
+## Pull requests
+
+The second tab follows the open pull requests of your repositories: the ones of the
+enabled projects, plus any other local clone you add in Settings. The GitHub repository
+is read from each clone's `origin`. On top of those it lists the PRs of any other
+repository where a review was requested from you or from a team you belong to — those
+show up and alert, but opening a review session needs the clone added in Settings.
+
+No token to paste here either. It uses, in this order, `GITHUB_TOKEN` / `GH_TOKEN` from
+the environment, the session of the [`gh` CLI](https://cli.github.com), or the
+credentials git already pushes with.
+
+The service asks GitHub on a timer (every 60s by default, one request for all
+repositories), with or without the tab open, and sorts what it finds by what you have
+to do:
+
+| PR | What the panel does |
+|---|---|
+| A teammate's, not reviewed by you | Alerts and offers **Review with Claude**: a detached worktree on the PR's last commit (`<worktrees.dir>/pr-<number>`) and a session with the review prompt — inline comments, and an approval if there are no blockers. |
+| A teammate's, with commits after your review | Same, as a re-review. It alerts once per review of yours, not once per push. |
+| Yours, approved | Alerts, and shows **Merge**: a merge commit, or a squash merge only if the repository does not allow merge commits. |
+| Yours, approved and behind its base | Updates the branch on GitHub by itself, once per head commit. This is the only thing done without asking; it can be switched off. |
+| Yours, with conflicts or changes requested | Shows it. Solving them belongs to the session that wrote the PR. |
+
+Alerts are a banner in the panel, a count in the tab title and, if you allow them, desktop
+notifications from the browser. What you have already been told about is remembered in
+the browser, like the theme.
+
+Review prompt placeholders: `{{number}}`, `{{title}}`, `{{url}}`, `{{repo}}`,
+`{{author}}`, `{{branch}}`, `{{baseBranch}}`, `{{worktree}}`.
 
 ## Branches
 

@@ -35,6 +35,15 @@ export interface FileConfig {
   launch: { mode: 'open' | 'clipboard'; permissionMode: PermissionMode; defaultModel: string }
   editor: { label: string; command: string; args: string[] }
   prompt: PromptSettings
+  github: {
+    enabled: boolean
+    includeProjects: boolean
+    repos: string[]
+    includeReviewRequests: boolean
+    pollSeconds: number
+    autoUpdateBranch: boolean
+    reviewPrompt: string
+  }
   projects: Record<string, ProjectSettings>
 }
 
@@ -56,6 +65,7 @@ export interface SettingsResponse {
   config: FileConfig
   placeholders: Placeholder[]
   branchPlaceholders: Placeholder[]
+  reviewPlaceholders: Placeholder[]
   promptLimits: { max: number; warn: number }
   credentials: { configured: boolean; email: string | null }
 }
@@ -203,4 +213,78 @@ export interface BranchesResponse {
   remoteError: string | null
   defaultModel: string
   fetchedAt: string
+}
+
+export type PrState =
+  | 'draft'
+  | 'waiting'
+  | 'changes'
+  | 'conflicts'
+  | 'approved'
+  | 'updating'
+  | 'ready'
+  | 'review'
+  | 'rereview'
+  | 'reviewed'
+
+export type MergeMethod = 'merge' | 'squash'
+
+export interface PullRequest {
+  id: string
+  repo: string
+  number: number
+  title: string
+  url: string
+  author: string
+  authorAvatar: string | null
+  mine: boolean
+  isDraft: boolean
+  headBranch: string
+  baseBranch: string
+  headSha: string
+  createdAt: string
+  updatedAt: string
+  additions: number
+  deletions: number
+  changedFiles: number
+  checks: 'success' | 'failure' | 'pending' | null
+  state: PrState
+  myReview: 'approved' | 'changes' | 'commented' | null
+  approvedBy: string[]
+  mergeMethod: MergeMethod | null
+  requested: 'me' | 'team' | null
+  local: boolean
+  alertKey: string | null
+  autoUpdate: { at: string; error: string | null } | null
+}
+
+export interface PrsResponse {
+  enabled: boolean
+  viewer: string | null
+  repos: { slug: string; path: string }[]
+  prs: PullRequest[]
+  errors: { repo: string; error: string }[]
+  error: string | null
+  fetchedAt: string | null
+  pollSeconds: number
+}
+
+export interface ReviewPromptResponse {
+  prompt: string
+  worktree: string
+  maxLength: number
+  warnLength: number
+  defaultModel: string
+}
+
+export interface ReviewResult {
+  pr: string
+  worktree: string
+  worktreeCreated: boolean
+  worktreeStale: boolean
+  deepLink: string
+  launchMode: 'open' | 'clipboard'
+  launched: boolean
+  launchError: string | null
+  model: string | null
 }
