@@ -29,6 +29,7 @@
     "enabled": true,
     "includeProjects": true,
     "repos": [],
+    "includeReviewRequests": true,
     "pollSeconds": 60,
     "autoUpdateBranch": true
   },

@@ -145,6 +145,11 @@ function PrCard({
           <span className="badge bg-danger-bg text-danger">{t('pr.checksFailing')}</span>
         )}
         {pr.checks === 'pending' && <span className="badge bg-warn-bg text-warn">{t('pr.checksRunning')}</span>}
+        {pr.requested && (
+          <span className="badge bg-info-bg text-info">
+            {t(pr.requested === 'me' ? 'pr.requestedMe' : 'pr.requestedTeam')}
+          </span>
+        )}
         {!pr.mine && <span className="text-[11.5px] text-ink-4">@{pr.author}</span>}
         <span className="ml-auto shrink-0 text-[11.5px] text-ink-6">{rel(pr.updatedAt)}</span>
       </div>
@@ -169,7 +174,10 @@ function PrCard({
 
         <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-[7px]">
           {pr.mine && pr.state === 'ready' && <MergeButton pr={pr} onMerged={onChanged} />}
-          {!pr.mine && !pr.isDraft && (
+          {!pr.mine && !pr.isDraft && !pr.local && (
+            <span className="text-[11.5px] text-ink-6">{t('pr.noClone')}</span>
+          )}
+          {!pr.mine && !pr.isDraft && pr.local && (
             <Button variant={wantsMe ? 'primary' : 'quiet'} onClick={() => onReview(pr)}>
               {pr.state === 'reviewed' ? t('pr.reviewAgain') : t('pr.review')}
             </Button>
@@ -226,7 +234,7 @@ export default function PullRequests({
     ['pr.groupMine', mine],
     ['pr.groupOthers', others],
   ]
-  const repos = data.repos.map((r) => r.slug).join(', ')
+  const repos = data.repos.map((r) => r.slug).join(', ') || '—'
   let row = 0
 
   return (
@@ -250,7 +258,7 @@ export default function PullRequests({
         </Note>
       )}
 
-      {data.repos.length === 0 && data.errors.length === 0 && (
+      {data.repos.length === 0 && data.prs.length === 0 && data.errors.length === 0 && !data.error && (
         <div className="rounded-lg border border-line bg-card px-4 py-12 text-center">
           <p className="text-[13px] text-ink-5">{t('pr.noRepos')}</p>
         </div>
@@ -282,7 +290,7 @@ export default function PullRequests({
           ),
       )}
 
-      {data.repos.length > 0 && (
+      {(data.repos.length > 0 || data.prs.length > 0) && (
         <footer className="mt-1.5 flex flex-wrap items-center justify-between gap-4 border-t border-line-soft pt-4">
           <span className="font-mono text-[11.5px] break-all text-ink-6">
             {t('pr.tracking', { repos, seconds: data.pollSeconds })}

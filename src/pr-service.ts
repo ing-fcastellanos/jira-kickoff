@@ -168,7 +168,7 @@ export class PrService {
 
   private async poll(): Promise<PrSnapshot> {
     const config = this.store.get()
-    const { enabled, pollSeconds, autoUpdateBranch } = config.github
+    const { enabled, pollSeconds, autoUpdateBranch, includeReviewRequests } = config.github
     const snapshot: PrSnapshot = {
       enabled,
       viewer: this.snapshot?.viewer ?? null,
@@ -194,12 +194,22 @@ export class PrService {
         snapshot.errors.push({ repo: path, error: err })
       }
     }
-    if (snapshot.repos.length === 0) return snapshot
+    if (snapshot.repos.length === 0 && !includeReviewRequests) return snapshot
 
     try {
       const client = await this.client()
-      const result = await client.openPullRequests(snapshot.repos.map((r) => r.slug))
+      const result = await client.openPullRequests(
+        snapshot.repos.map((r) => r.slug),
+        includeReviewRequests,
+      )
       snapshot.viewer = result.viewer
+
+      const idOf = (slug: string, number: number) => `${slug}#${number}`.toLowerCase()
+      const requested = new Set(result.requested.map((r) => idOf(r.repository.nameWithOwner, r.number)))
+      const tracked = new Set(snapshot.repos.map((r) => r.slug.toLowerCase()))
+      if (result.requestedError) {
+        snapshot.errors.push({ repo: 'review-requested', error: new Error(result.requestedError) })
+      }
 
       for (const { slug, repo, error } of result.repos) {
         if (!repo) {
@@ -207,8 +217,17 @@ export class PrService {
           continue
         }
         for (const raw of repo.pullRequests.nodes) {
-          if (raw) snapshot.prs.push(toPullRequest(raw, repo, result.viewer))
+          if (!raw) continue
+          const ctx = { requested: requested.has(idOf(repo.nameWithOwner, raw.number)), local: true }
+          snapshot.prs.push(toPullRequest(raw, repo, result.viewer, ctx))
         }
+      }
+
+      // The ones asked of me from repositories nobody listed: shown, without a
+      // clone to review them on. A tracked repository already brought its own.
+      for (const raw of result.requested) {
+        if (tracked.has(raw.repository.nameWithOwner.toLowerCase())) continue
+        snapshot.prs.push(toPullRequest(raw, raw.repository, result.viewer, { requested: true, local: false }))
       }
 
       await this.keepUpToDate(client, snapshot.prs, autoUpdateBranch)

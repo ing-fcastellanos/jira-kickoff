@@ -428,6 +428,7 @@ export default function SettingsDialog({
                 [
                   ['enabled', 'set.githubEnabled'],
                   ['includeProjects', 'set.githubProjects'],
+                  ['includeReviewRequests', 'set.githubRequests'],
                 ] as const
               ).map(([field, key]) => (
                 <label key={field} className="flex cursor-pointer items-center gap-2.5">

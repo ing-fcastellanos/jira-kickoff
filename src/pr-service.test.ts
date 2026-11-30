@@ -39,11 +39,13 @@ function node(over: Record<string, unknown> = {}) {
 /** A GitHub that answers the list with `nodes()` and records everything else. */
 function harness(opts: {
   nodes: () => unknown[]
+  requested?: () => unknown[]
   github?: Partial<AppConfig['github']>
   mergeCommitAllowed?: boolean
   rest?: (call: Call) => Response | undefined
 }) {
   const calls: Call[] = []
+  const queries: Record<string, unknown>[] = []
   let clock = 1_000_000
   const config = {
     ...DEFAULT_CONFIG,
@@ -55,9 +57,11 @@ function harness(opts: {
     const path = new URL(String(url)).pathname
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
     if (path === '/graphql') {
+      queries.push(body)
       return Response.json({
         data: {
           viewer: { login: 'frank' },
+          requested: { nodes: opts.requested?.() ?? [] },
           r0: {
             nameWithOwner: 'acme/app',
             mergeCommitAllowed: opts.mergeCommitAllowed ?? true,
@@ -78,7 +82,7 @@ function harness(opts: {
     fetch: fetchImpl,
     now: () => clock,
   })
-  return { service, calls, advance: (ms: number) => (clock += ms) }
+  return { service, calls, queries, advance: (ms: number) => (clock += ms) }
 }
 
 test('an approved PR of mine that is behind gets its branch updated, once per commit', async () => {
@@ -163,6 +167,37 @@ test('merge refuses what is not mine or not ready', async () => {
     missing.service.merge('acme/app#9'),
     (err: unknown) => err instanceof LocalizedError && err.key === 'err.prNotFound',
   )
+})
+
+test('PRs asked of me or my teams show up from repositories that are not tracked', async () => {
+  const repository = { nameWithOwner: 'acme/infra', mergeCommitAllowed: true, squashMergeAllowed: true }
+  const theirs = { author: { login: 'ana' }, reviewDecision: 'REVIEW_REQUIRED' }
+  const h = harness({
+    nodes: () => [node({ ...theirs, number: 7 })],
+    requested: () => [
+      node({ ...theirs, number: 154, repository }),
+      // Also found by the search, but its repository is tracked: listed once.
+      node({ ...theirs, number: 7, repository: { ...repository, nameWithOwner: 'acme/app' } }),
+    ],
+  })
+
+  const { prs } = await h.service.get(true)
+  assert.deepEqual(
+    prs.map((p) => [p.id, p.state, p.requested, p.local]),
+    [
+      ['acme/app#7', 'review', 'team', true],
+      ['acme/infra#154', 'review', 'team', false],
+    ],
+  )
+  assert.equal((h.queries[0]?.['variables'] as Record<string, string>)['q'], 'is:open is:pr archived:false review-requested:@me')
+  // No clone: it cannot be opened in a review session.
+  assert.equal(await h.service.find('acme/infra#154'), null)
+})
+
+test('the search can be switched off', async () => {
+  const h = harness({ nodes: () => [], github: { includeReviewRequests: false } })
+  await h.service.get(true)
+  assert.equal('q' in (h.queries[0]?.['variables'] as object), false)
 })
 
 test('a failed poll keeps the last good list next to the error', async () => {

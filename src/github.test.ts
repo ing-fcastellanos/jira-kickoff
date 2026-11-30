@@ -128,6 +128,24 @@ test('being asked again counts even with no new commits', () => {
   assert.equal(p.state, 'rereview')
 })
 
+test('a request made to one of my teams counts as asking me', () => {
+  const reviewed = { latestReviews: { nodes: [review(ME, 'APPROVED')] } }
+  assert.equal(pr(reviewed).state, 'reviewed')
+
+  const viaTeam = toPullRequest(raw(reviewed), repo(), ME, { requested: true })
+  assert.equal(viaTeam.state, 'rereview')
+  assert.equal(viaTeam.requested, 'team')
+
+  const direct = pr({ reviewRequests: { nodes: [{ requestedReviewer: { login: ME } }] } })
+  assert.equal(direct.requested, 'me')
+  assert.equal(pr().requested, null)
+})
+
+test('a PR without a clone says so', () => {
+  assert.equal(pr().local, true)
+  assert.equal(toPullRequest(raw(), repo(), ME, { requested: true, local: false }).local, false)
+})
+
 test('my own PR walks from waiting to ready', () => {
   const approved = { reviewDecision: 'APPROVED' as const }
   assert.equal(mine().state, 'waiting')
@@ -162,4 +180,11 @@ test('the query asks for every repository under its own alias', () => {
   assert.match(q, /^query\(\$o0: String!, \$n0: String!, \$o1: String!, \$n1: String!\)/)
   assert.match(q, /r0: repository\(owner: \$o0, name: \$n0\)/)
   assert.match(q, /r1: repository\(owner: \$o1, name: \$n1\)/)
+  assert.doesNotMatch(q, /search\(/)
+})
+
+test('the search for requested reviews rides along, even with no repository', () => {
+  assert.match(buildOpenPrsQuery(1, true), /\$n0: String!, \$q: String!\)/)
+  const alone = buildOpenPrsQuery(0, true)
+  assert.match(alone, /^query\(\$q: String!\) \{ viewer \{ login \}\s+requested: search\(query: \$q/)
 })

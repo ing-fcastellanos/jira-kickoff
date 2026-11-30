@@ -104,7 +104,7 @@ export default function App() {
   const openAlert = useCallback(
     (pr: PullRequest) => {
       setView('prs')
-      if (!pr.mine) setReview(pr)
+      if (!pr.mine && pr.local) setReview(pr)
     },
     [setView],
   )
@@ -257,8 +257,8 @@ export default function App() {
                       ? t('pr.bannerApproved', { title: pr.title })
                       : t('pr.bannerReview', { author: `@${pr.author}`, title: pr.title })}
                   </span>
-                  <Button variant={pr.mine ? 'outline' : 'primary'} onClick={() => openAlert(pr)}>
-                    {pr.mine ? t('pr.bannerView') : t('pr.review')}
+                  <Button variant={pr.mine || !pr.local ? 'outline' : 'primary'} onClick={() => openAlert(pr)}>
+                    {pr.mine || !pr.local ? t('pr.bannerView') : t('pr.review')}
                   </Button>
                 </li>
               ))}

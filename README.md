@@ -119,7 +119,9 @@ replaces the whole global list instead of extending it, so that a global line ca
 
 The second tab follows the open pull requests of your repositories: the ones of the
 enabled projects, plus any other local clone you add in Settings. The GitHub repository
-is read from each clone's `origin`.
+is read from each clone's `origin`. On top of those it lists the PRs of any other
+repository where a review was requested from you or from a team you belong to — those
+show up and alert, but opening a review session needs the clone added in Settings.
 
 No token to paste here either. It uses, in this order, `GITHUB_TOKEN` / `GH_TOKEN` from
 the environment, the session of the [`gh` CLI](https://cli.github.com), or the

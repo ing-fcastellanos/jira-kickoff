@@ -40,6 +40,12 @@ const githubSchema = z.object({
   includeProjects: z.boolean().default(true),
   /** Local paths of other clones to track. The GitHub repository is read from their `origin`. */
   repos: z.array(z.string().min(1)).default([]),
+  /**
+   * Also list PRs from any other repository where a review was asked of me or
+   * of a team I belong to. Those have no clone here, so they can be seen and
+   * alerted about, but a review session needs the repository added first.
+   */
+  includeReviewRequests: z.boolean().default(true),
   /** GitHub is asked once per interval for all repositories together. */
   pollSeconds: z.number().int().min(15).default(60),
   /**
@@ -55,6 +61,7 @@ const DEFAULT_GITHUB: z.infer<typeof githubSchema> = {
   enabled: true,
   includeProjects: true,
   repos: [],
+  includeReviewRequests: true,
   pollSeconds: 60,
   autoUpdateBranch: true,
   reviewPrompt: DEFAULT_REVIEW_PROMPT,

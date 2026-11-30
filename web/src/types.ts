@@ -39,6 +39,7 @@ export interface FileConfig {
     enabled: boolean
     includeProjects: boolean
     repos: string[]
+    includeReviewRequests: boolean
     pollSeconds: number
     autoUpdateBranch: boolean
     reviewPrompt: string
@@ -251,6 +252,8 @@ export interface PullRequest {
   myReview: 'approved' | 'changes' | 'commented' | null
   approvedBy: string[]
   mergeMethod: MergeMethod | null
+  requested: 'me' | 'team' | null
+  local: boolean
   alertKey: string | null
   autoUpdate: { at: string; error: string | null } | null
 }

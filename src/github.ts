@@ -133,11 +133,30 @@ export interface RawPullRequest {
   commits: { nodes: ({ commit: { statusCheckRollup: { state: string } | null } } | null)[] }
 }
 
-export interface RawRepository {
+export interface RawRepositoryInfo {
   nameWithOwner: string
   mergeCommitAllowed: boolean
   squashMergeAllowed: boolean
+}
+
+export interface RawRepository extends RawRepositoryInfo {
   pullRequests: { nodes: (RawPullRequest | null)[] }
+}
+
+/** A PR found by search carries its repository with it, since nobody asked for it by name. */
+export type RawRequestedPullRequest = RawPullRequest & { repository: RawRepositoryInfo }
+
+/**
+ * What is known about a PR from outside its own fields.
+ *
+ * `requested` comes from GitHub's search, and it is the only way to learn that
+ * a review was asked of a team I belong to: the PR itself only names the team,
+ * and reading who is in it needs a scope the token may not have.
+ */
+export interface PrContext {
+  requested?: boolean
+  /** There is a local clone to open a review session on. */
+  local?: boolean
 }
 
 const same = (a: string | undefined | null, b: string) => a?.toLowerCase() === b.toLowerCase()
@@ -212,6 +231,7 @@ function ownState(pr: RawPullRequest): PrState {
 function othersState(
   pr: RawPullRequest,
   viewer: string,
+  requested: boolean,
 ): { state: PrState; myReview: PullRequest['myReview']; reviewedSha: string | null } {
   const mine = present(pr.latestReviews.nodes).find(
     (r) => same(r.author?.login, viewer) && r.state !== 'PENDING' && r.state !== 'DISMISSED',
@@ -223,7 +243,7 @@ function othersState(
   if (pr.isDraft) return { state: 'draft', myReview, reviewedSha }
   if (!mine) return { state: 'review', myReview, reviewedSha }
 
-  const askedAgain = present(pr.reviewRequests.nodes).some((r) => same(r.requestedReviewer?.login, viewer))
+  const askedAgain = requested || present(pr.reviewRequests.nodes).some((r) => same(r.requestedReviewer?.login, viewer))
   const movedOn = reviewedSha !== null && reviewedSha !== pr.headRefOid
   return { state: askedAgain || movedOn ? 'rereview' : 'reviewed', myReview, reviewedSha }
 }
@@ -234,11 +254,18 @@ export function pickMergeMethod(repo: Pick<RawRepository, 'mergeCommitAllowed' |
   return repo.squashMergeAllowed ? 'squash' : null
 }
 
-export function toPullRequest(pr: RawPullRequest, repo: RawRepository, viewer: string): PullRequest {
+export function toPullRequest(
+  pr: RawPullRequest,
+  repo: RawRepositoryInfo,
+  viewer: string,
+  ctx: PrContext = {},
+): PullRequest {
   const slug = repo.nameWithOwner
   const id = `${slug}#${pr.number}`
   const mine = same(pr.author?.login, viewer)
-  const others = mine ? null : othersState(pr, viewer)
+  const direct = present(pr.reviewRequests.nodes).some((r) => same(r.requestedReviewer?.login, viewer))
+  const requested = mine ? null : direct ? 'me' : ctx.requested ? 'team' : null
+  const others = mine ? null : othersState(pr, viewer, requested !== null)
   const state = others ? others.state : ownState(pr)
 
   /*
@@ -279,6 +306,8 @@ export function toPullRequest(pr: RawPullRequest, repo: RawRepository, viewer: s
       .filter((r) => r.state === 'APPROVED' && r.author)
       .map((r) => r.author!.login),
     mergeMethod: pickMergeMethod(repo),
+    requested,
+    local: ctx.local ?? true,
     alertKey,
     autoUpdate: null,
   }
@@ -292,7 +321,7 @@ const PR_FIELDS = `
   headRefName baseRefName headRefOid
   mergeable mergeStateStatus reviewDecision
   additions deletions changedFiles
-  reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+  reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } } } }
   latestReviews(first: 30) { nodes { author { login } state commit { oid } } }
   latestOpinionatedReviews(first: 30) { nodes { author { login } state commit { oid } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -302,8 +331,18 @@ const PR_FIELDS = `
  * Every tracked repository in a single request, one alias each. A poller that
  * runs every minute should cost one call, not one per repository.
  */
-export function buildOpenPrsQuery(count: number): string {
-  const vars = Array.from({ length: count }, (_, i) => `$o${i}: String!, $n${i}: String!`).join(', ')
+export function buildOpenPrsQuery(count: number, withRequested = false): string {
+  const vars = [
+    ...Array.from({ length: count }, (_, i) => `$o${i}: String!, $n${i}: String!`),
+    ...(withRequested ? ['$q: String!'] : []),
+  ].join(', ')
+  // Reviews asked of me or of a team I am in, wherever the repository is.
+  const requested = withRequested
+    ? `
+    requested: search(query: $q, type: ISSUE, first: ${PAGE_SIZE}) {
+      nodes { ... on PullRequest { ${PR_FIELDS} repository { nameWithOwner mergeCommitAllowed squashMergeAllowed } } }
+    }`
+    : ''
   const repos = Array.from(
     { length: count },
     (_, i) => `
@@ -314,13 +353,23 @@ export function buildOpenPrsQuery(count: number): string {
       }
     }`,
   ).join('')
-  return `query(${vars}) { viewer { login }${repos} }`
+  return `query${vars ? `(${vars})` : ''} { viewer { login }${repos}${requested} }`
 }
+
+/**
+ * `review-requested:` matches both a request made to me and one made to a team
+ * I belong to, which is exactly the set a team-assigned PR falls through
+ * otherwise: its repository may not be one I have a clone of.
+ */
+export const REQUESTED_SEARCH = 'is:open is:pr archived:false review-requested:@me'
 
 export interface OpenPrsResult {
   viewer: string
   /** Per slug, in the order asked: the repository, or why it could not be read. */
   repos: { slug: string; repo: RawRepository | null; error: string | null }[]
+  /** PRs waiting on me or my teams; empty when not asked for. */
+  requested: RawRequestedPullRequest[]
+  requestedError: string | null
 }
 
 interface GraphQLResponse {
@@ -357,8 +406,8 @@ export class GitHubClient {
     throw new GitHubError(body?.message ? `GitHub: ${body.message}` : `GitHub ${res.status}`, res.status === 401 ? 401 : 502)
   }
 
-  async openPullRequests(slugs: string[]): Promise<OpenPrsResult> {
-    const variables: Record<string, string> = {}
+  async openPullRequests(slugs: string[], withRequested = false): Promise<OpenPrsResult> {
+    const variables: Record<string, string> = withRequested ? { q: REQUESTED_SEARCH } : {}
     slugs.forEach((slug, i) => {
       const [owner = '', name = ''] = slug.split('/')
       variables[`o${i}`] = owner
@@ -367,7 +416,7 @@ export class GitHubClient {
 
     const res = await this.request('/graphql', {
       method: 'POST',
-      body: JSON.stringify({ query: buildOpenPrsQuery(slugs.length), variables }),
+      body: JSON.stringify({ query: buildOpenPrsQuery(slugs.length, withRequested), variables }),
     })
     if (!res.ok) await this.fail(res)
 
@@ -380,8 +429,14 @@ export class GitHubClient {
       throw new GitHubError(`GitHub: ${body.errors?.[0]?.message ?? 'empty response'}`)
     }
 
+    const search = body.data?.['requested'] as { nodes?: (Partial<RawRequestedPullRequest> | null)[] } | null | undefined
     return {
       viewer,
+      requested: present(search?.nodes).filter((n): n is RawRequestedPullRequest => Boolean(n.number && n.repository)),
+      requestedError:
+        withRequested && !search
+          ? (body.errors?.find((e) => e.path?.[0] === 'requested')?.message ?? 'search failed')
+          : null,
       repos: slugs.map((slug, i) => {
         const repo = (body.data?.[`r${i}`] as RawRepository | null | undefined) ?? null
         const error = repo ? null : (body.errors?.find((e) => e.path?.[0] === `r${i}`)?.message ?? 'not found')

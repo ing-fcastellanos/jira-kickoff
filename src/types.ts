@@ -207,6 +207,10 @@ export interface PullRequest {
   approvedBy: string[]
   /** What the merge button would use; null if the repository allows neither. */
   mergeMethod: MergeMethod | null
+  /** A review was asked of me by name, or of a team I belong to. */
+  requested: 'me' | 'team' | null
+  /** False for a PR from a repository with no clone here: it can be seen, not reviewed in a session. */
+  local: boolean
   /** Identity of the thing worth alerting about; null when there is nothing. */
   alertKey: string | null
   /** The last time the panel asked GitHub to update this branch, if it did. */
