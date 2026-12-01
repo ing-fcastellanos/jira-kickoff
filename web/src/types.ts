@@ -249,6 +249,11 @@ export interface PullRequest {
   changedFiles: number
   checks: 'success' | 'failure' | 'pending' | null
   state: PrState
+  /** Conversation comments plus inline review comments. */
+  comments: number
+  /** Inline threads I have written in, and how many of them got an answer after. */
+  myThreads: number
+  myThreadsAnswered: number
   myReview: 'approved' | 'changes' | 'commented' | null
   approvedBy: string[]
   mergeMethod: MergeMethod | null

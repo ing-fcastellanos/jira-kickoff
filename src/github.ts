@@ -131,6 +131,14 @@ export interface RawPullRequest {
   /** Latest review per author that carries a verdict: approvals and change requests. */
   latestOpinionatedReviews: { nodes: (RawReview | null)[] }
   commits: { nodes: ({ commit: { statusCheckRollup: { state: string } | null } } | null)[] }
+  /** Conversation comments. Only the count: nobody answers "to" one of these. */
+  comments?: { totalCount: number }
+  /** Inline review threads, each with its first comments in order. */
+  reviewThreads?: { nodes: (RawReviewThread | null)[] }
+}
+
+export interface RawReviewThread {
+  comments: { totalCount: number; nodes: ({ author: { login: string } | null } | null)[] }
 }
 
 export interface RawRepositoryInfo {
@@ -248,6 +256,32 @@ function othersState(
   return { state: askedAgain || movedOn ? 'rereview' : 'reviewed', myReview, reviewedSha }
 }
 
+/**
+ * How much has been said on the PR, and where my own comments stand.
+ *
+ * A thread is mine once I have written in it, whoever started it. It is
+ * answered when somebody else wrote after my first comment there — which is the
+ * moment the ball is back with me.
+ */
+export function commentStats(
+  pr: RawPullRequest,
+  viewer: string,
+): Pick<PullRequest, 'comments' | 'myThreads' | 'myThreadsAnswered'> {
+  let comments = pr.comments?.totalCount ?? 0
+  let myThreads = 0
+  let myThreadsAnswered = 0
+
+  for (const thread of present(pr.reviewThreads?.nodes)) {
+    comments += thread.comments.totalCount
+    const authors = present(thread.comments.nodes).map((c) => c.author?.login)
+    const first = authors.findIndex((a) => same(a, viewer))
+    if (first === -1) continue
+    myThreads++
+    if (authors.slice(first + 1).some((a) => !same(a, viewer))) myThreadsAnswered++
+  }
+  return { comments, myThreads, myThreadsAnswered }
+}
+
 /** Merge commit whenever the repository allows it; squash only as the fallback. */
 export function pickMergeMethod(repo: Pick<RawRepository, 'mergeCommitAllowed' | 'squashMergeAllowed'>): MergeMethod | null {
   if (repo.mergeCommitAllowed) return 'merge'
@@ -300,6 +334,7 @@ export function toPullRequest(
     deletions: pr.deletions,
     changedFiles: pr.changedFiles,
     checks: checksOf(pr),
+    ...commentStats(pr, viewer),
     state,
     myReview: others?.myReview ?? null,
     approvedBy: present(pr.latestOpinionatedReviews.nodes)
@@ -315,6 +350,15 @@ export function toPullRequest(
 
 /* ── The client ──────────────────────────────────────────────────────────── */
 
+/*
+ * Threads and comments read per PR. They multiply with the PRs of every
+ * repository in the same query, and GitHub caps a query at 500,000 nodes: these
+ * keep a dozen repositories well under it. A reply is almost always among the
+ * first comments of a thread, which is all the flags need.
+ */
+const THREADS = 40
+const THREAD_COMMENTS = 10
+
 const PR_FIELDS = `
   number title url isDraft createdAt updatedAt
   author { login avatarUrl }
@@ -325,6 +369,8 @@ const PR_FIELDS = `
   latestReviews(first: 30) { nodes { author { login } state commit { oid } } }
   latestOpinionatedReviews(first: 30) { nodes { author { login } state commit { oid } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  comments { totalCount }
+  reviewThreads(first: ${THREADS}) { nodes { comments(first: ${THREAD_COMMENTS}) { totalCount nodes { author { login } } } } }
 `
 
 /**

@@ -202,6 +202,11 @@ export interface PullRequest {
   changedFiles: number
   checks: PrChecks
   state: PrState
+  /** Conversation comments plus inline review comments. */
+  comments: number
+  /** Inline threads I have written in, and how many of them got an answer after. */
+  myThreads: number
+  myThreadsAnswered: number
   /** My own latest review on somebody else's PR. */
   myReview: 'approved' | 'changes' | 'commented' | null
   approvedBy: string[]

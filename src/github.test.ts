@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
   buildOpenPrsQuery,
+  commentStats,
   parseGitHubRemote,
   pickMergeMethod,
   reviewVerdict,
@@ -187,4 +188,31 @@ test('the search for requested reviews rides along, even with no repository', ()
   assert.match(buildOpenPrsQuery(1, true), /\$n0: String!, \$q: String!\)/)
   const alone = buildOpenPrsQuery(0, true)
   assert.match(alone, /^query\(\$q: String!\) \{ viewer \{ login \}\s+requested: search\(query: \$q/)
+})
+
+test('commentStats counts every comment and tells my threads from the rest', () => {
+  const thread = (...authors: string[]) => ({
+    comments: { totalCount: authors.length, nodes: authors.map((login) => ({ author: { login } })) },
+  })
+  const stats = commentStats(
+    raw({
+      comments: { totalCount: 2 },
+      reviewThreads: {
+        nodes: [
+          thread(ME, 'ana'), // mine, answered
+          thread(ME, ME), // mine, only me talking
+          thread('ana', ME), // joined late, nobody after me
+          thread('ana', ME.toUpperCase(), 'ana'), // joined, then answered
+          thread('ana', 'luis'), // not mine
+          null,
+        ],
+      },
+    }),
+    ME,
+  )
+  assert.deepEqual(stats, { comments: 13, myThreads: 4, myThreadsAnswered: 2 })
+})
+
+test('commentStats is all zeros when GitHub sends no comment data', () => {
+  assert.deepEqual(commentStats(raw(), ME), { comments: 0, myThreads: 0, myThreadsAnswered: 0 })
 })
