@@ -214,3 +214,21 @@ test('a failed poll keeps the last good list next to the error', async () => {
   assert.ok(snapshot.error)
   assert.equal(snapshot.prs.length, 1)
 })
+
+test('a spent quota pauses the polling until GitHub says it is back', async () => {
+  const h = harness({ nodes: () => [node()] })
+  const resetAt = Math.floor((1_000_000 + 10 * 60_000) / 1000)
+  const { GitHubError } = await import('./github')
+  const err = new GitHubError('GitHub: API rate limit exceeded for user ID 1')
+  err.retryAt = resetAt * 1000
+  ;(h.service as unknown as { pause: unknown }).pause = { until: err.retryAt, error: err }
+
+  const paused = await h.service.get(true)
+  assert.equal(paused.error, err)
+  assert.equal(h.queries.length, 0)
+
+  h.advance(11 * 60_000)
+  const after = await h.service.get(true)
+  assert.equal(after.error, null)
+  assert.equal(h.queries.length, 1)
+})

@@ -2,6 +2,7 @@ import { trackedRepoPaths, type ConfigStore } from './config'
 import { originUrl } from './git'
 import {
   GitHubClient,
+  GitHubError,
   MissingGitHubTokenError,
   parseGitHubRemote,
   resolveGitHubToken,
@@ -68,6 +69,8 @@ export class PrService {
   private slugs = new Map<string, string | null>()
   /** Per PR, the head commit an update was last requested for, so it is asked once. */
   private updates = new Map<string, { sha: string; at: number; error: string | null }>()
+  /** After a quota refusal: nothing is asked of GitHub until then, and why. */
+  private pause: { until: number; error: GitHubError } | null = null
   private readonly deps: PrServiceDeps
 
   constructor(
@@ -102,7 +105,9 @@ export class PrService {
       void this.get(true).finally(() => {
         const { enabled, pollSeconds } = this.store.get().github
         // Switched off, nothing is scheduled: saving the settings wakes it up.
-        if (this.running && enabled) this.schedule(pollSeconds * 1000)
+        // Hammering a quota that is spent only delays its return.
+        const wait = this.pause ? Math.max(this.pause.until - this.deps.now(), 0) : 0
+        if (this.running && enabled) this.schedule(Math.max(pollSeconds * 1000, wait))
       })
     }, delayMs)
     // The poll alone must not keep the process alive.
@@ -196,6 +201,13 @@ export class PrService {
     }
     if (snapshot.repos.length === 0 && !includeReviewRequests) return snapshot
 
+    if (this.pause && this.pause.until > this.deps.now()) {
+      snapshot.prs = this.snapshot?.prs ?? []
+      snapshot.error = this.pause.error
+      return snapshot
+    }
+    this.pause = null
+
     try {
       const client = await this.client()
       const result = await client.openPullRequests(
@@ -234,6 +246,7 @@ export class PrService {
     } catch (err) {
       // A rejected token is forgotten, so the next poll asks for it again.
       if (err instanceof LocalizedError && err.status === 401) this.token = null
+      if (err instanceof GitHubError && err.retryAt) this.pause = { until: err.retryAt, error: err }
       // The last good list stays on screen with the error next to it: a network
       // blip should not blank the panel.
       snapshot.prs = this.snapshot?.prs ?? []
