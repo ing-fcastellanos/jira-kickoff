@@ -19,11 +19,25 @@ const run = promisify(execFile)
 const API = (process.env.GITHUB_API_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '')
 const REQUEST_TIMEOUT_MS = 20_000
 /** Open PRs read per repository. Past this the list is not something to scan by eye anyway. */
-const PAGE_SIZE = 50
+const PAGE_SIZE = 30
 
 /** What GitHub says is real diagnostics; it is shown untranslated. */
-export class GitHubError extends RawError {}
+export class GitHubError extends RawError {
+  /** Set when GitHub refused for lack of quota: epoch ms at which asking again can work. */
+  retryAt: number | null = null
+}
 
+const RATE_LIMITED = /rate limit|abuse|secondary/i
+
+/** When the quota comes back, from the headers GitHub sends with a refusal. */
+function retryAtFrom(res: Response, now = Date.now()): number {
+  const after = Number(res.headers.get('retry-after'))
+  if (after > 0) return now + after * 1000
+  const reset = Number(res.headers.get('x-ratelimit-reset'))
+  if (reset > 0) return reset * 1000
+  // No hint: the hourly window is the longest it can be.
+  return now + 5 * 60_000
+}
 export class MissingGitHubTokenError extends LocalizedError {
   constructor() {
     super('err.githubNoToken', undefined, 503)
@@ -356,7 +370,7 @@ export function toPullRequest(
  * keep a dozen repositories well under it. A reply is almost always among the
  * first comments of a thread, which is all the flags need.
  */
-const THREADS = 40
+const THREADS = 20
 const THREAD_COMMENTS = 10
 
 const PR_FIELDS = `
@@ -449,7 +463,11 @@ export class GitHubClient {
 
   private async fail(res: Response): Promise<never> {
     const body = (await res.json().catch(() => null)) as { message?: string } | null
-    throw new GitHubError(body?.message ? `GitHub: ${body.message}` : `GitHub ${res.status}`, res.status === 401 ? 401 : 502)
+    const err = new GitHubError(body?.message ? `GitHub: ${body.message}` : `GitHub ${res.status}`, res.status === 401 ? 401 : 502)
+    if ((res.status === 403 || res.status === 429) && (res.status === 429 || RATE_LIMITED.test(body?.message ?? ''))) {
+      err.retryAt = retryAtFrom(res)
+    }
+    throw err
   }
 
   async openPullRequests(slugs: string[], withRequested = false): Promise<OpenPrsResult> {
@@ -472,7 +490,10 @@ export class GitHubClient {
     // with its path, and the rest of the answer is still good. Only an answer
     // with nothing usable in it is a failure of the whole request.
     if (!viewer) {
-      throw new GitHubError(`GitHub: ${body.errors?.[0]?.message ?? 'empty response'}`)
+      const message = body.errors?.[0]?.message ?? 'empty response'
+      const err = new GitHubError(`GitHub: ${message}`)
+      if (RATE_LIMITED.test(message)) err.retryAt = retryAtFrom(res)
+      throw err
     }
 
     const search = body.data?.['requested'] as { nodes?: (Partial<RawRequestedPullRequest> | null)[] } | null | undefined
