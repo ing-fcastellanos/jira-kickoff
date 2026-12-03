@@ -232,3 +232,21 @@ test('a spent quota pauses the polling until GitHub says it is back', async () =
   assert.equal(after.error, null)
   assert.equal(h.queries.length, 1)
 })
+
+test('comments are read in full only now and then; in between the last count is kept', async () => {
+  const h = harness({
+    nodes: () => [node({ comments: { totalCount: 4 }, reviewThreads: { nodes: [] } })],
+  })
+  const first = await h.service.get(true)
+  assert.match(String(h.queries[0]?.['query']), /reviewThreads/)
+  assert.equal(first.prs[0]?.comments, 4)
+
+  h.advance(60_000)
+  const light = await h.service.get(true)
+  assert.doesNotMatch(String(h.queries[1]?.['query']), /reviewThreads/)
+  assert.equal(light.prs[0]?.comments, 4)
+
+  h.advance(5 * 60_000)
+  await h.service.get(true)
+  assert.match(String(h.queries[2]?.['query']), /reviewThreads/)
+})

@@ -3,6 +3,7 @@ import { originUrl } from './git'
 import {
   GitHubClient,
   GitHubError,
+  paceMs,
   MissingGitHubTokenError,
   parseGitHubRemote,
   resolveGitHubToken,
@@ -15,6 +16,11 @@ import type { MergeMethod, PullRequest } from './types'
 const TOKEN_TTL_MS = 10 * 60_000
 /** A branch update that failed is tried again after this, not on every poll. */
 const UPDATE_RETRY_MS = 10 * 60_000
+/** Comments and threads are the costly part of a query and change slowly: read them this often. */
+const THREADS_TTL_MS = 5 * 60_000
+/** With nobody looking, the poll only has to keep up the branch updates. */
+const IDLE_AFTER_MS = 5 * 60_000
+const IDLE_POLL_MS = 3 * 60_000
 
 export interface TrackedRepo {
   slug: string
@@ -71,6 +77,12 @@ export class PrService {
   private updates = new Map<string, { sha: string; at: number; error: string | null }>()
   /** After a quota refusal: nothing is asked of GitHub until then, and why. */
   private pause: { until: number; error: GitHubError } | null = null
+  /** Wait imposed by what is left of the quota, whatever the configured interval says. */
+  private paceMs = 0
+  /** Comment stats per PR as of the last query that asked for them. */
+  private threads = new Map<string, Pick<PullRequest, 'comments' | 'myThreads' | 'myThreadsAnswered'>>()
+  private threadsAt = 0
+  private lastViewedAt = 0
   private readonly deps: PrServiceDeps
 
   constructor(
@@ -83,6 +95,7 @@ export class PrService {
     store.subscribe(() => {
       this.snapshot = null
       this.slugs.clear()
+      this.threadsAt = 0
       if (this.running) this.schedule(0)
     })
   }
@@ -90,6 +103,7 @@ export class PrService {
   /** Starts the background poll. Without it the service only answers when asked. */
   start(): void {
     this.running = true
+    this.lastViewedAt = this.deps.now()
     this.schedule(0)
   }
 
@@ -102,12 +116,14 @@ export class PrService {
   private schedule(delayMs: number): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
-      void this.get(true).finally(() => {
+      void this.get(true, true).finally(() => {
         const { enabled, pollSeconds } = this.store.get().github
         // Switched off, nothing is scheduled: saving the settings wakes it up.
         // Hammering a quota that is spent only delays its return.
-        const wait = this.pause ? Math.max(this.pause.until - this.deps.now(), 0) : 0
-        if (this.running && enabled) this.schedule(Math.max(pollSeconds * 1000, wait))
+        const now = this.deps.now()
+        const paused = this.pause ? Math.max(this.pause.until - now, 0) : 0
+        const idle = now - this.lastViewedAt > IDLE_AFTER_MS ? IDLE_POLL_MS : 0
+        if (this.running && enabled) this.schedule(Math.max(pollSeconds * 1000, paused, this.paceMs, idle))
       })
     }, delayMs)
     // The poll alone must not keep the process alive.
@@ -115,7 +131,8 @@ export class PrService {
   }
 
   /** The last snapshot, or a new one if there is none or `fresh` is asked for. */
-  async get(fresh = false): Promise<PrSnapshot> {
+  async get(fresh = false, background = false): Promise<PrSnapshot> {
+    if (!background) this.lastViewedAt = this.deps.now()
     if (!fresh && this.snapshot) return this.snapshot
     // Two callers at once —the timer and a refresh click— share one request.
     this.inflight ??= this.poll()
@@ -210,11 +227,18 @@ export class PrService {
 
     try {
       const client = await this.client()
+      const withThreads = this.deps.now() - this.threadsAt >= THREADS_TTL_MS
       const result = await client.openPullRequests(
         snapshot.repos.map((r) => r.slug),
         includeReviewRequests,
+        withThreads,
       )
       snapshot.viewer = result.viewer
+      this.paceMs = paceMs(result.rateLimit, this.deps.now())
+      if (withThreads) {
+        this.threadsAt = this.deps.now()
+        this.threads.clear()
+      }
 
       const idOf = (slug: string, number: number) => `${slug}#${number}`.toLowerCase()
       const requested = new Set(result.requested.map((r) => idOf(r.repository.nameWithOwner, r.number)))
@@ -231,7 +255,7 @@ export class PrService {
         for (const raw of repo.pullRequests.nodes) {
           if (!raw) continue
           const ctx = { requested: requested.has(idOf(repo.nameWithOwner, raw.number)), local: true }
-          snapshot.prs.push(toPullRequest(raw, repo, result.viewer, ctx))
+          snapshot.prs.push(this.withThreads(toPullRequest(raw, repo, result.viewer, ctx), withThreads))
         }
       }
 
@@ -239,7 +263,8 @@ export class PrService {
       // clone to review them on. A tracked repository already brought its own.
       for (const raw of result.requested) {
         if (tracked.has(raw.repository.nameWithOwner.toLowerCase())) continue
-        snapshot.prs.push(toPullRequest(raw, raw.repository, result.viewer, { requested: true, local: false }))
+        const pr = toPullRequest(raw, raw.repository, result.viewer, { requested: true, local: false })
+        snapshot.prs.push(this.withThreads(pr, withThreads))
       }
 
       await this.keepUpToDate(client, snapshot.prs, autoUpdateBranch)
@@ -253,6 +278,15 @@ export class PrService {
       snapshot.error = err
     }
     return snapshot
+  }
+
+  /** Remembers the comment stats of a full read, and lends them to the lighter reads in between. */
+  private withThreads(pr: PullRequest, fresh: boolean): PullRequest {
+    if (fresh) {
+      this.threads.set(pr.id, { comments: pr.comments, myThreads: pr.myThreads, myThreadsAnswered: pr.myThreadsAnswered })
+      return pr
+    }
+    return { ...pr, ...this.threads.get(pr.id) }
   }
 
   /**

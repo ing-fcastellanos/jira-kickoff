@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
   buildOpenPrsQuery,
+  paceMs,
   commentStats,
   parseGitHubRemote,
   pickMergeMethod,
@@ -187,7 +188,7 @@ test('the query asks for every repository under its own alias', () => {
 test('the search for requested reviews rides along, even with no repository', () => {
   assert.match(buildOpenPrsQuery(1, true), /\$n0: String!, \$q: String!\)/)
   const alone = buildOpenPrsQuery(0, true)
-  assert.match(alone, /^query\(\$q: String!\) \{ viewer \{ login \}\s+requested: search\(query: \$q/)
+  assert.match(alone, /^query\(\$q: String!\) \{ viewer \{ login \} rateLimit \{[^}]*\}\s+requested: search\(query: \$q/)
 })
 
 test('commentStats counts every comment and tells my threads from the rest', () => {
@@ -215,4 +216,23 @@ test('commentStats counts every comment and tells my threads from the rest', () 
 
 test('commentStats is all zeros when GitHub sends no comment data', () => {
   assert.deepEqual(commentStats(raw(), ME), { comments: 0, myThreads: 0, myThreadsAnswered: 0 })
+})
+
+test('the light query leaves out threads and comments, and always reports the rate limit', () => {
+  const light = buildOpenPrsQuery(1, false, false)
+  assert.doesNotMatch(light, /reviewThreads|comments/)
+  assert.match(light, /rateLimit \{ cost remaining resetAt \}/)
+  assert.match(buildOpenPrsQuery(1), /reviewThreads/)
+})
+
+test('the pace stretches the poll so the quota lasts until the reset', () => {
+  const now = 1_000_000
+  const hour = 3_600_000
+  // Plenty left: 5 points per poll out of 5000 is a poll every ~3.6 s, far below any interval.
+  assert.ok(paceMs({ cost: 5, remaining: 5000, resetAt: now + hour }, now) < 10_000)
+  // Little left: 100 points over an hour at 5 a poll is one poll every 3 minutes at most.
+  assert.equal(paceMs({ cost: 5, remaining: 100, resetAt: now + hour }, now), 225_000)
+  // Not even one poll left: wait for the reset.
+  assert.equal(paceMs({ cost: 5, remaining: 3, resetAt: now + hour }, now), hour)
+  assert.equal(paceMs(null, now), 0)
 })
