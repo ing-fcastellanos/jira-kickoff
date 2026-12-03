@@ -373,6 +373,7 @@ export function toPullRequest(
 const THREADS = 20
 const THREAD_COMMENTS = 10
 
+/** What decides the state of a PR. Cheap enough to read every poll. */
 const PR_FIELDS = `
   number title url isDraft createdAt updatedAt
   author { login avatarUrl }
@@ -383,6 +384,14 @@ const PR_FIELDS = `
   latestReviews(first: 30) { nodes { author { login } state commit { oid } } }
   latestOpinionatedReviews(first: 30) { nodes { author { login } state commit { oid } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+`
+
+/**
+ * Comment counts and my threads. Most of the cost of a query is here — every
+ * thread of every PR is a connection of its own — and they change slowly, so
+ * they are asked for only now and then.
+ */
+const THREAD_FIELDS = `
   comments { totalCount }
   reviewThreads(first: ${THREADS}) { nodes { comments(first: ${THREAD_COMMENTS}) { totalCount nodes { author { login } } } } }
 `
@@ -391,7 +400,8 @@ const PR_FIELDS = `
  * Every tracked repository in a single request, one alias each. A poller that
  * runs every minute should cost one call, not one per repository.
  */
-export function buildOpenPrsQuery(count: number, withRequested = false): string {
+export function buildOpenPrsQuery(count: number, withRequested = false, withThreads = true): string {
+  const fields = withThreads ? PR_FIELDS + THREAD_FIELDS : PR_FIELDS
   const vars = [
     ...Array.from({ length: count }, (_, i) => `$o${i}: String!, $n${i}: String!`),
     ...(withRequested ? ['$q: String!'] : []),
@@ -400,7 +410,7 @@ export function buildOpenPrsQuery(count: number, withRequested = false): string 
   const requested = withRequested
     ? `
     requested: search(query: $q, type: ISSUE, first: ${PAGE_SIZE}) {
-      nodes { ... on PullRequest { ${PR_FIELDS} repository { nameWithOwner mergeCommitAllowed squashMergeAllowed } } }
+      nodes { ... on PullRequest { ${fields} repository { nameWithOwner mergeCommitAllowed squashMergeAllowed } } }
     }`
     : ''
   const repos = Array.from(
@@ -409,11 +419,11 @@ export function buildOpenPrsQuery(count: number, withRequested = false): string 
     r${i}: repository(owner: $o${i}, name: $n${i}) {
       nameWithOwner mergeCommitAllowed squashMergeAllowed
       pullRequests(states: OPEN, first: ${PAGE_SIZE}, orderBy: { field: UPDATED_AT, direction: DESC }) {
-        nodes { ${PR_FIELDS} }
+        nodes { ${fields} }
       }
     }`,
   ).join('')
-  return `query${vars ? `(${vars})` : ''} { viewer { login }${repos}${requested} }`
+  return `query${vars ? `(${vars})` : ''} { viewer { login } rateLimit { cost remaining resetAt }${repos}${requested} }`
 }
 
 /**
@@ -423,8 +433,17 @@ export function buildOpenPrsQuery(count: number, withRequested = false): string 
  */
 export const REQUESTED_SEARCH = 'is:open is:pr archived:false review-requested:@me'
 
+/** What GitHub says this query cost and what is left of the hourly quota. */
+export interface RateLimit {
+  cost: number
+  remaining: number
+  /** Epoch ms of the next reset. */
+  resetAt: number
+}
+
 export interface OpenPrsResult {
   viewer: string
+  rateLimit: RateLimit | null
   /** Per slug, in the order asked: the repository, or why it could not be read. */
   repos: { slug: string; repo: RawRepository | null; error: string | null }[]
   /** PRs waiting on me or my teams; empty when not asked for. */
@@ -470,7 +489,7 @@ export class GitHubClient {
     throw err
   }
 
-  async openPullRequests(slugs: string[], withRequested = false): Promise<OpenPrsResult> {
+  async openPullRequests(slugs: string[], withRequested = false, withThreads = true): Promise<OpenPrsResult> {
     const variables: Record<string, string> = withRequested ? { q: REQUESTED_SEARCH } : {}
     slugs.forEach((slug, i) => {
       const [owner = '', name = ''] = slug.split('/')
@@ -480,7 +499,7 @@ export class GitHubClient {
 
     const res = await this.request('/graphql', {
       method: 'POST',
-      body: JSON.stringify({ query: buildOpenPrsQuery(slugs.length, withRequested), variables }),
+      body: JSON.stringify({ query: buildOpenPrsQuery(slugs.length, withRequested, withThreads), variables }),
     })
     if (!res.ok) await this.fail(res)
 
@@ -496,9 +515,16 @@ export class GitHubClient {
       throw err
     }
 
+    const rl = body.data?.['rateLimit'] as { cost?: number; remaining?: number; resetAt?: string } | null | undefined
+    const rateLimit =
+      rl && typeof rl.cost === 'number' && typeof rl.remaining === 'number' && rl.resetAt
+        ? { cost: rl.cost, remaining: rl.remaining, resetAt: Date.parse(rl.resetAt) }
+        : null
+
     const search = body.data?.['requested'] as { nodes?: (Partial<RawRequestedPullRequest> | null)[] } | null | undefined
     return {
       viewer,
+      rateLimit,
       requested: present(search?.nodes).filter((n): n is RawRequestedPullRequest => Boolean(n.number && n.repository)),
       requestedError:
         withRequested && !search
@@ -532,4 +558,19 @@ export class GitHubClient {
     })
     if (!res.ok) await this.fail(res)
   }
+}
+
+/**
+ * How long to wait before the next poll so the quota lasts until it resets.
+ *
+ * Spends at most 80% of what is left over the time that remains, at the cost
+ * the last query had. With plenty of quota it is zero and the configured
+ * interval rules; with little, the wait stretches by itself, however many
+ * repositories are tracked.
+ */
+export function paceMs(limit: RateLimit | null, now: number): number {
+  if (!limit) return 0
+  const untilReset = Math.max(limit.resetAt - now, 0)
+  if (limit.remaining < limit.cost) return untilReset
+  return Math.min(untilReset, Math.ceil((limit.cost * untilReset) / (limit.remaining * 0.8)))
 }
